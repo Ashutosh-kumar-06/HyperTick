@@ -1,5 +1,6 @@
-# Cluster overlay — scale stateless consumer workers across EC2 nodes.
-# Usage: docker compose -f docker-compose.yml -f docker-compose.cluster.yml up --scale consumer=10
+# Scale consumers across one Docker host with Compose.
+# This file does not schedule containers across multiple EC2 hosts.
+# Usage: docker compose -f docker-compose.yml -f docker-compose.cluster.yml --profile full up --scale consumer=5
 
 services:
   rabbitmq:
@@ -28,5 +29,5 @@ services:
     environment:
       LLM_PROVIDER: ${LLM_PROVIDER:-openai}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
-      CRDT_NODE_ID: ${CRDT_NODE_ID:-orchestrator-1}
+      CRDT_NODE_ID: ""
       ENABLE_CRDT_SYNC: "true"

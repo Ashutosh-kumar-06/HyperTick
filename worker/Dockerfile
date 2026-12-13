@@ -17,9 +17,11 @@ COPY worker/CMakeLists.txt worker/
 COPY worker/include/ worker/include/
 COPY worker/src/ worker/src/
 COPY worker/strategies/ worker/strategies/
+COPY worker/tests/ worker/tests/
 
 RUN cmake -S worker -B build -DCMAKE_BUILD_TYPE=Release \
-    && cmake --build build -j"$(nproc)"
+    && cmake --build build -j"$(nproc)" \
+    && ctest --test-dir build --output-on-failure
 
 FROM ubuntu:24.04 AS runtime
 
@@ -38,6 +40,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 COPY --from=builder /build/build/swarm_worker /usr/local/bin/swarm_worker
 COPY --from=builder /build/build/swarm_benchmark /usr/local/bin/swarm_benchmark
+COPY --from=builder /build/build/example_bollinger.so /app/strategies/example_bollinger.so
 COPY worker/include/ /app/include/
 COPY worker/scripts/compile_strategy.sh /app/scripts/compile_strategy.sh
 RUN chmod +x /app/scripts/compile_strategy.sh

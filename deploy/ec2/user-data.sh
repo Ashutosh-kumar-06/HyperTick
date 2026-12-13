@@ -23,15 +23,13 @@ fi
 
 cp .env.example .env
 
-# Build worker image once per host
-docker build -f worker/Dockerfile -t trading-swarm-worker:latest .
-
-# Scale consumers via compose overlay
+# Start dependencies and the API; Compose builds the worker image before
+# starting consumers through the worker_image_builder dependency.
 CONSUMER_REPLICAS="${CONSUMER_REPLICAS:-5}"
-docker compose -f docker-compose.yml -f docker-compose.cluster.yml up -d \
-  rabbitmq redis mongodb
+docker compose -f docker-compose.yml -f docker-compose.cluster.yml \
+  --profile full up -d --build rabbitmq redis mongodb worker_image_builder orchestrator
 
-docker compose -f docker-compose.yml -f docker-compose.cluster.yml up -d \
-  --scale consumer="$CONSUMER_REPLICAS" consumer
+docker compose -f docker-compose.yml -f docker-compose.cluster.yml \
+  --profile full up -d --build --scale consumer="$CONSUMER_REPLICAS" consumer
 
 echo "Trading swarm cluster ready with $CONSUMER_REPLICAS consumer replicas"

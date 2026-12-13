@@ -9,6 +9,8 @@ namespace swarm {
 enum class Side : uint8_t { Buy = 0, Sell = 1 };
 
 enum class OrderType : uint8_t { Market = 0, Limit = 1 };
+enum class SignalAction : uint8_t { Submit = 0, Cancel = 1 };
+enum class OrderStatus : uint8_t { Accepted = 0, PartiallyFilled = 1, Filled = 2, Canceled = 3, Expired = 4, Rejected = 5 };
 
 struct Tick {
     int64_t timestamp_ns;
@@ -28,6 +30,9 @@ struct SignalEvent {
     double quantity;
     double limit_price;  // 0 = market
     OrderType order_type;
+    uint64_t order_id{0};  // 0 requests an engine-assigned ID
+    int64_t expires_at_ns{0};  // 0 means no expiration
+    SignalAction action{SignalAction::Submit};
 };
 
 struct FillEvent {
@@ -36,6 +41,15 @@ struct FillEvent {
     double fill_price;
     double commission;
     int64_t timestamp_ns;
+    uint64_t order_id{0};
+};
+
+struct OrderUpdateEvent {
+    uint64_t order_id;
+    OrderStatus status;
+    double remaining_quantity;
+    int64_t timestamp_ns;
+    std::string reason;
 };
 
 struct StrategyMetrics {
@@ -43,7 +57,10 @@ struct StrategyMetrics {
     double max_drawdown_pct{0.0};
     double total_return_pct{0.0};
     uint64_t ticks_processed{0};
+    uint64_t completed_trades{0};
     double avg_latency_us{0.0};
+    double p50_latency_us{0.0};
+    double p95_latency_us{0.0};
     double p99_latency_us{0.0};
 };
 
@@ -60,6 +77,9 @@ public:
 
     /// Called after each fill to update internal position state.
     virtual void on_fill(const FillEvent& fill) = 0;
+
+    /// Called when order status changes. Default keeps existing strategy plugins source-compatible.
+    virtual void on_order_update(const OrderUpdateEvent&) {}
 
     /// Return final performance metrics after the simulation completes.
     virtual StrategyMetrics finalize() = 0;

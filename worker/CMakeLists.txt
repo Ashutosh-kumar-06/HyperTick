@@ -1,6 +1,8 @@
 cmake_minimum_required(VERSION 3.20)
 project(trading_swarm_worker LANGUAGES CXX)
 
+include(CTest)
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -40,3 +42,17 @@ set_target_properties(example_bollinger PROPERTIES
     OUTPUT_NAME "example_bollinger"
     PREFIX ""
 )
+
+if(BUILD_TESTING)
+    add_executable(test_order_matching tests/test_order_matching.cpp)
+    target_link_libraries(test_order_matching PRIVATE swarm_core)
+    add_test(NAME order_matching COMMAND test_order_matching)
+
+    add_executable(test_metrics tests/test_metrics.cpp)
+    target_link_libraries(test_metrics PRIVATE swarm_core)
+    add_test(NAME metrics COMMAND test_metrics)
+
+    add_executable(test_columnar_tick_store tests/test_columnar_tick_store.cpp)
+    target_link_libraries(test_columnar_tick_store PRIVATE swarm_core)
+    add_test(NAME columnar_tick_store COMMAND test_columnar_tick_store)
+endif()

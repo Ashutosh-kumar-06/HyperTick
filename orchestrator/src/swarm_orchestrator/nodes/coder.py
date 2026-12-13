@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from swarm_orchestrator.broker.crdt_state import SwarmStateCRDT
@@ -10,83 +12,6 @@ from swarm_orchestrator.config import Settings
 from swarm_orchestrator.llm_factory import create_llm
 from swarm_orchestrator.prompts import CODER_SYSTEM
 from swarm_orchestrator.state import SwarmState
-
-FALLBACK_STRATEGY = """#include "StrategyInterface.hpp"
-#include <cmath>
-#include <deque>
-#include <vector>
-
-namespace {
-
-class BollingerMeanReversion : public swarm::StrategyInterface {
-public:
-    void on_init(double initial_capital, double commission_bps, double slippage_bps) override {
-        capital_ = initial_capital;
-        commission_bps_ = commission_bps;
-        slippage_bps_ = slippage_bps;
-    }
-
-    std::vector<swarm::SignalEvent> on_market(const swarm::MarketEvent& event) override {
-        std::vector<swarm::SignalEvent> signals;
-        const double price = event.tick.last > 0 ? event.tick.last : (event.tick.bid + event.tick.ask) / 2.0;
-        if (price <= 0.0) return signals;
-
-        prices_.push_back(price);
-        constexpr size_t window = 20;
-        if (prices_.size() < window) return signals;
-        if (prices_.size() > window) prices_.pop_front();
-
-        double sum = 0.0;
-        for (double p : prices_) sum += p;
-        const double mean = sum / static_cast<double>(prices_.size());
-
-        double var = 0.0;
-        for (double p : prices_) var += (p - mean) * (p - mean);
-        const double stddev = std::sqrt(var / static_cast<double>(prices_.size()));
-
-        const double upper = mean + 2.0 * stddev;
-        const double lower = mean - 2.0 * stddev;
-
-        if (price > upper && position_ > 0) {
-            signals.push_back({swarm::Side::Sell, position_, 0.0, swarm::OrderType::Market});
-        } else if (price < lower && position_ <= 0) {
-            const double qty = std::floor(capital_ * 0.1 / price);
-            if (qty > 0) {
-                signals.push_back({swarm::Side::Buy, qty, 0.0, swarm::OrderType::Market});
-            }
-        }
-        return signals;
-    }
-
-    void on_fill(const swarm::FillEvent& fill) override {
-        if (fill.side == swarm::Side::Buy) {
-            position_ += fill.quantity;
-            capital_ -= fill.fill_price * fill.quantity + fill.commission;
-        } else {
-            position_ -= fill.quantity;
-            capital_ += fill.fill_price * fill.quantity - fill.commission;
-        }
-    }
-
-    swarm::StrategyMetrics finalize() override {
-        return {};
-    }
-
-private:
-    double capital_{100000.0};
-    double commission_bps_{1.0};
-    double slippage_bps_{0.5};
-    double position_{0.0};
-    std::deque<double> prices_;
-};
-
-} // namespace
-
-extern "C" swarm::StrategyInterface* create_strategy() {
-    return new BollingerMeanReversion();
-}
-"""
-
 
 def _extract_text(content) -> str:
     if isinstance(content, list):
@@ -111,19 +36,39 @@ def _strip_fences(text: str) -> str:
     return "\n".join(lines)
 
 
+def _satisfies_strategy_contract(source: str) -> bool:
+    required_patterns = (
+        r'#\s*include\s*["<]StrategyInterface\.hpp[">]',
+        r'public\s+(?:swarm\s*::\s*)?StrategyInterface\b',
+        r'\bon_init\s*\(',
+        r'\bon_market\s*\(',
+        r'\bon_fill\s*\(',
+        r'\bfinalize\s*\(',
+        r'extern\s+"C"\s+swarm\s*::\s*StrategyInterface\s*\*\s*create_strategy\s*\(',
+    )
+    return bool(source.strip()) and all(re.search(pattern, source) for pattern in required_patterns)
+
+
 def coder_node(state: SwarmState, settings: Settings) -> dict:
     task_id = state.get("task_id", "")
-    crdt = SwarmStateCRDT(settings.redis_url, settings.crdt_node_id or None)
+    crdt = None
     if settings.enable_crdt_sync:
+        crdt = SwarmStateCRDT(settings.redis_url, settings.crdt_node_id or None)
         crdt.subscribe_sync(task_id)
 
     cache = AgentMemoryCache(settings.redis_url)
-    history = crdt.format_iteration_log(task_id) or cache.format_for_prompt(task_id)
+    history = (crdt.format_iteration_log(task_id) if crdt else "") or cache.format_for_prompt(task_id)
 
     hypothesis_text = ""
     hypothesis = state.get("hypothesis")
     if hypothesis:
         hypothesis_text = hypothesis.model_dump_json(indent=2)
+    else:
+        return {
+            "workflow_error": "Coder requires a validated strategy hypothesis",
+            "failure_stage": "coder",
+            "iteration_log": ["[coder] missing strategy hypothesis"],
+        }
 
     reflection = ""
     if state.get("reflection_notes"):
@@ -135,33 +80,54 @@ def coder_node(state: SwarmState, settings: Settings) -> dict:
     source = ""
     try:
         llm = create_llm(settings)
-        response = llm.invoke([
-            SystemMessage(content=CODER_SYSTEM),
-            HumanMessage(content=f"{history}\n\nHypothesis:\n{hypothesis_text}{reflection}"),
-        ])
-        raw_text = _extract_text(response.content)
-        source = _strip_fences(raw_text)
-    except Exception:
-        pass
+        human_prompt = (
+            f"Original user requirements:\n{state.get('user_prompt', '')}\n\n"
+            f"Structured hypothesis:\n{hypothesis_text}\n\n"
+            f"Previous evaluation feedback:\n{reflection}\n\n{history}"
+        )
+        for attempt in range(3):
+            response = llm.invoke([
+                SystemMessage(content=CODER_SYSTEM),
+                HumanMessage(content=human_prompt),
+            ])
+            source = _strip_fences(_extract_text(response.content))
+            if _satisfies_strategy_contract(source):
+                break
+            human_prompt += (
+                "\n\nYour previous response failed the required interface contract. Regenerate the complete "
+                "source and ensure it includes #include \"StrategyInterface.hpp\", a class publicly "
+                "inheriting swarm::StrategyInterface with on_init, on_market, on_fill, and finalize, and "
+                "the factory extern \"C\" swarm::StrategyInterface* create_strategy(). Return source only."
+            )
+    except Exception as exc:
+        return {
+            "workflow_error": f"C++ strategy generation failed: {exc}",
+            "failure_stage": "coder",
+            "iteration_log": ["[coder] strategy generation failed"],
+        }
 
-    if not source or "create_strategy" not in source:
-        source = FALLBACK_STRATEGY
+    if not _satisfies_strategy_contract(source):
+        return {
+            "workflow_error": "Generated C++ does not satisfy the StrategyInterface contract",
+            "failure_stage": "coder",
+            "iteration_log": ["[coder] generated strategy failed contract validation"],
+        }
 
     iteration = state.get("iteration", 0)
 
-    crdt.update_register(task_id, "strategy_source", source)
-    crdt.append_iteration(task_id, {
-        "iteration": iteration,
-        "status": "coded",
-        "notes": f"Generated strategy for {hypothesis.name if hypothesis else 'unknown'}",
-    })
-    if settings.enable_crdt_sync:
+    if crdt:
+        crdt.update_register(task_id, "strategy_source", source)
+        crdt.append_iteration(task_id, {
+            "iteration": iteration,
+            "status": "coded",
+            "notes": f"Generated strategy for {hypothesis.name}",
+        })
         crdt.publish_for_sync(task_id)
 
     cache.append_iteration(task_id, {
         "iteration": iteration,
         "status": "coded",
-        "notes": f"Generated strategy for {hypothesis.name if hypothesis else 'unknown'}",
+        "notes": f"Generated strategy for {hypothesis.name}",
     })
 
     return {

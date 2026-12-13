@@ -9,5 +9,8 @@ dist/
 *.so
 *.arrow
 data/*.arrow
+data/*.parquet
+data/raw/
+data/processed/
 .idea/
 .vscode/

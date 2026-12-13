@@ -23,8 +23,16 @@ def build_graph(settings: Settings | None = None):
     graph.add_node("evaluator", partial(submit_and_evaluate_node, settings=settings))
 
     graph.set_entry_point("researcher")
-    graph.add_edge("researcher", "coder")
-    graph.add_edge("coder", "evaluator")
+    graph.add_conditional_edges(
+        "researcher",
+        lambda state: "end" if state.get("workflow_error") else "coder",
+        {"coder": "coder", "end": END},
+    )
+    graph.add_conditional_edges(
+        "coder",
+        lambda state: "end" if state.get("workflow_error") else "evaluator",
+        {"evaluator": "evaluator", "end": END},
+    )
     graph.add_conditional_edges("evaluator", should_reflect, {"coder": "coder", "end": END})
 
     return graph.compile()

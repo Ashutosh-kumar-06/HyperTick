@@ -42,17 +42,16 @@ def researcher_node(state: SwarmState, settings: Settings) -> dict:
         data = json.loads(raw_text)
         hypothesis = StrategyHypothesis.model_validate(data)
     except Exception as exc:
-        # Fallback hypothesis when LLM quota is exhausted or unreachable
-        hypothesis = StrategyHypothesis(
-            name="Bollinger Bands Mean Reversion",
-            description=f"Automated mean-reversion strategy derived from prompt: '{prompt}'. Utilizes 20-period moving average with 2.0 std dev volatility bands.",
-            parameters={"window": 20, "std_dev": 2.0},
-            symbols=["SPY"],
-        )
+        return {
+            "task_id": task_id,
+            "workflow_error": f"Research hypothesis generation failed: {exc}",
+            "failure_stage": "researcher",
+            "iteration_log": ["[researcher] hypothesis generation failed"],
+        }
 
-    crdt = SwarmStateCRDT(settings.redis_url, settings.crdt_node_id or None)
-    crdt.update_register(task_id, "hypothesis", hypothesis.model_dump())
     if settings.enable_crdt_sync:
+        crdt = SwarmStateCRDT(settings.redis_url, settings.crdt_node_id or None)
+        crdt.update_register(task_id, "hypothesis", hypothesis.model_dump())
         crdt.publish_for_sync(task_id)
 
     return {

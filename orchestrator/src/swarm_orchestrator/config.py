@@ -19,8 +19,17 @@ class Settings(BaseSettings):
     enable_crdt_sync: bool = False
 
     max_drawdown_pct: float = 15.0
+    min_total_return_pct: float = 0.0
     max_latency_us: float = 50.0
     min_sharpe_ratio: float = 1.0
+    min_completed_trades: int = 0
+    risk_free_rate_per_period: float = 0.0
+    return_periods_per_year: float = 0.0
     max_iterations: int = 5
 
     backtest_timeout_sec: float = 30.0
+    auth_required: bool = False
+    api_tokens_json: str = "{}"
+    max_request_body_bytes: int = 32_768
+    max_jobs_per_user_per_day: int = 100
+    cors_origins: str = "http://localhost:5173"
