@@ -350,6 +350,12 @@ td { color: #63738a; }
 .selected-dataset-bar { color: #286fc0; border-color: #cfe0f5; background: #f0f6fd; }
 .selected-dataset-bar small { color: #6d89aa; }
 .selected-dataset-bar strong { color: #254c78; }
+.upload-dataset { display: grid; gap: 12px; margin-top: 14px; padding: 15px; border: 1px dashed #cbd9ea; border-radius: 11px; background: #fbfdff; }
+.upload-dataset > div:first-child strong { color: #2d405a; font-size: 11px; }
+.upload-dataset p { margin: 5px 0 0; color: #718097; font-size: 9px; line-height: 1.6; }
+.upload-dataset code { color: #3474b9; font: 9px 'DM Mono', monospace; }
+.upload-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+@media (max-width: 460px) { .upload-actions { align-items: stretch; flex-direction: column; } }
 .job-badge { border: 1px solid transparent; }
 .badge-queued { color: #96620c; background: #fff6e3; border-color: #f1dfb5; }
 .badge-running { color: #286fc0; background: #edf5ff; border-color: #d5e6fb; }

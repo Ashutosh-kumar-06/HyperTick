@@ -103,8 +103,8 @@ def _normalize_columns(table: pa.Table, timestamp_unit: str | None) -> pa.Table:
         raise ValueError("Volume cannot be negative")
 
     timestamps = normalized.column("timestamp_ns").combine_chunks()
-    values = timestamps.to_numpy(zero_copy_only=False)
-    if len(set(values.tolist())) != len(values):
+    values = timestamps.to_pylist()
+    if len(set(values)) != len(values):
         raise ValueError("Duplicate timestamps are not supported")
     if any(values[index] > values[index + 1] for index in range(len(values) - 1)):
         raise ValueError("Timestamps must be chronologically ordered")

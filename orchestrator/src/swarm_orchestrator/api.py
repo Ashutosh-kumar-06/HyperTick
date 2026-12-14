@@ -20,7 +20,7 @@ from typing import Any, Literal
 
 import pika
 import redis
-from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request, Response, status
+from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -325,10 +325,19 @@ def registered_datasets(data_dir: Path | None = None) -> list[dict[str, Any]]:
     return sorted(datasets, key=lambda item: item["dataset_id"])
 
 
-def require_registered_dataset(dataset_id: str) -> None:
+def require_registered_dataset(dataset_id: str, user_id: str = "local") -> None:
     clean_id = dataset_id[:-6] if dataset_id.endswith(".arrow") else dataset_id
-    if not any(item["dataset_id"] == clean_id for item in registered_datasets()):
+    item = next((item for item in registered_datasets() if item["dataset_id"] == clean_id), None)
+    if item is None or not _dataset_is_visible(item, user_id):
         raise HTTPException(status_code=404, detail={"code": "dataset_not_found", "message": "Dataset is not registered or its Arrow file is missing"})
+
+
+def _dataset_is_visible(item: dict[str, Any], user_id: str) -> bool:
+    return item.get("source") != "user_upload" or item.get("owner_id") == user_id
+
+
+def _public_dataset(item: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in item.items() if key != "owner_id"}
 
 
 def dataset_library() -> list[dict[str, Any]]:
@@ -601,7 +610,85 @@ async def current_account(user_id: str = Depends(authenticated_user)):
 
 @app.get("/api/datasets")
 async def get_datasets(user_id: str = Depends(authenticated_user)):
-    return {"datasets": registered_datasets()}
+    return {"datasets": [_public_dataset(item) for item in registered_datasets() if _dataset_is_visible(item, user_id)]}
+
+
+@app.post("/api/datasets/upload", status_code=status.HTTP_201_CREATED)
+async def upload_dataset(
+    file: UploadFile = File(...),
+    symbol: str = Form(..., min_length=1, max_length=20),
+    timestamp_unit: Literal["s", "ms", "us", "ns"] = Form(...),
+    user_id: str = Depends(authenticated_user),
+):
+    """Validate and register an uploaded CSV, Parquet, or Arrow tick dataset."""
+    from scripts.ingest_ticks import _normalize_columns, load_source, register_index, write_arrow
+
+    symbol = symbol.strip().upper()
+    if not re.fullmatch(r"[A-Z0-9][A-Z0-9._-]{0,19}", symbol):
+        raise HTTPException(status_code=422, detail={"message": "Enter a valid ticker symbol."})
+    filename = Path(file.filename or "").name
+    suffix = Path(filename).suffix.lower()
+    if suffix not in {".csv", ".parquet", ".pq", ".arrow"}:
+        raise HTTPException(status_code=415, detail={"message": "Upload a CSV, Parquet, or Arrow file."})
+
+    max_upload_bytes = 50 * 1024 * 1024
+    upload_id = uuid.uuid4().hex
+    temp_path = DATA_DIR / f".upload-{upload_id}{suffix}"
+    dataset_id = f"upload_{symbol.lower()}_{upload_id[:16]}"
+    output_path = DATA_DIR / f"{dataset_id}.arrow"
+    size = 0
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        with temp_path.open("wb") as destination:
+            while chunk := await file.read(1024 * 1024):
+                size += len(chunk)
+                if size > max_upload_bytes:
+                    raise HTTPException(status_code=413, detail={"message": "Dataset uploads are limited to 50 MB."})
+                destination.write(chunk)
+        if size == 0:
+            raise HTTPException(status_code=422, detail={"message": "Choose a non-empty dataset file."})
+
+        table = _normalize_columns(load_source(temp_path), timestamp_unit)
+        write_arrow(table, output_path)
+        metadata = {
+            "dataset_id": dataset_id,
+            "symbol": symbol,
+            "source": "user_upload",
+            "owner_id": user_id,
+            "data_provider": "local_file",
+            "feed": None,
+            "synthetic": False,
+            "is_synthetic": False,
+            "record_count": len(table),
+            "rows": len(table),
+            "start_ts": int(table.column("timestamp_ns")[0].as_py()),
+            "end_ts": int(table.column("timestamp_ns")[-1].as_py()),
+            "timestamp_unit": "ns",
+            "schema_version": 1,
+            "created_at": now_utc().isoformat(),
+            "output_path": output_path.name,
+            "backtest_compatible": True,
+            "validation": {
+                "passed": True,
+                "required_columns": ["timestamp_ns", "bid", "ask", "last", "volume"],
+                "checks": ["required columns", "valid prices and volume", "ordered unique timestamps"],
+            },
+        }
+        register_index(DATA_DIR / "index.json", dataset_id, metadata)
+        return {"dataset": _public_dataset(metadata), "validation": metadata["validation"]}
+    except HTTPException:
+        output_path.unlink(missing_ok=True)
+        raise
+    except Exception as exc:
+        output_path.unlink(missing_ok=True)
+        logger.info("Rejected uploaded dataset (%s)", type(exc).__name__)
+        raise HTTPException(
+            status_code=422,
+            detail={"message": "Dataset validation failed. Check the required columns, timestamp unit, and row values."},
+        ) from exc
+    finally:
+        temp_path.unlink(missing_ok=True)
+        await file.close()
 
 
 @app.get("/api/data-sources/alpaca/status")
@@ -681,16 +768,16 @@ async def get_alpaca_import(job_id: str, user_id: str = Depends(authenticated_us
 
 @app.get("/api/datasets/library")
 async def get_dataset_library(user_id: str = Depends(authenticated_user)):
-    return {"datasets": dataset_library()}
+    return {"datasets": [_public_dataset(item) for item in dataset_library() if _dataset_is_visible(item, user_id)]}
 
 
-def _dataset_metadata(dataset_id: str) -> dict[str, Any]:
+def _dataset_metadata(dataset_id: str, user_id: str) -> dict[str, Any]:
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", dataset_id):
         raise HTTPException(status_code=400, detail={"code": "invalid_dataset_id", "message": "Invalid dataset ID"})
     item = next((dataset for dataset in dataset_library() if dataset["dataset_id"] == dataset_id), None)
-    if item is None:
+    if item is None or not _dataset_is_visible(item, user_id):
         raise HTTPException(status_code=404, detail={"code": "dataset_not_found", "message": "Dataset not found"})
-    return item
+    return _public_dataset(item)
 
 
 def _dataset_files(item: dict[str, Any]) -> list[Path]:
@@ -706,7 +793,7 @@ def _dataset_files(item: dict[str, Any]) -> list[Path]:
 
 @app.get("/api/datasets/{dataset_id}")
 async def get_dataset_details(dataset_id: str, user_id: str = Depends(authenticated_user)):
-    item = _dataset_metadata(dataset_id)
+    item = _dataset_metadata(dataset_id, user_id)
     files = _dataset_files(item)
     return {
         **item,
@@ -719,7 +806,7 @@ async def get_dataset_details(dataset_id: str, user_id: str = Depends(authentica
 
 @app.get("/api/datasets/{dataset_id}/preview")
 async def get_dataset_preview(dataset_id: str, user_id: str = Depends(authenticated_user)):
-    item = _dataset_metadata(dataset_id)
+    item = _dataset_metadata(dataset_id, user_id)
     output = item.get("output_path")
     rows = []
     columns: list[str] = []
@@ -766,7 +853,7 @@ async def submit_backtest(
     http_request: Request,
     user_id: str = Depends(authenticated_user),
 ):
-    require_registered_dataset(request.dataset_id)
+    require_registered_dataset(request.dataset_id, user_id)
     try:
         request_bytes = int(http_request.headers.get("content-length", "0"))
     except ValueError:
@@ -818,7 +905,7 @@ async def run_backtest_legacy(
     user_id: str = Depends(authenticated_user),
 ):
     """Synchronous legacy API retained for callers that depend on the old response."""
-    require_registered_dataset(request.dataset_id)
+    require_registered_dataset(request.dataset_id, user_id)
     try:
         request_bytes = int(http_request.headers.get("content-length", "0"))
     except ValueError:

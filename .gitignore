@@ -12,5 +12,6 @@ data/*.arrow
 data/*.parquet
 data/raw/
 data/processed/
+/certs/
 .idea/
 .vscode/

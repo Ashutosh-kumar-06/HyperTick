@@ -42,7 +42,7 @@ services:
     command: ["uvicorn", "swarm_orchestrator.api:app", "--host", "0.0.0.0", "--port", "8000"]
     restart: unless-stopped
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     depends_on:
       rabbitmq:
         condition: service_healthy
@@ -126,6 +126,28 @@ services:
       start_period: 15s
     profiles:
       - full
+
+  nginx:
+    build:
+      context: .
+      dockerfile: deploy/nginx/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      orchestrator:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./certs:/etc/nginx/certs:ro
+    healthcheck:
+      test: ["CMD-SHELL", "test -s /var/run/nginx.pid"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    profiles:
+      - https
 
 volumes:
   rabbitmq_data:
