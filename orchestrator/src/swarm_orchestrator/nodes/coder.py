@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -14,6 +15,8 @@ from swarm_orchestrator.job_progress import set_current_stage
 from swarm_orchestrator.llm_invocation import invoke_with_deadline
 from swarm_orchestrator.prompts import CODER_SYSTEM
 from swarm_orchestrator.state import SwarmState
+
+logger = logging.getLogger(__name__)
 
 def _extract_text(content) -> str:
     if isinstance(content, list):
@@ -82,17 +85,20 @@ def coder_node(state: SwarmState, settings: Settings) -> dict:
 
     source = ""
     try:
-        llm = create_llm(settings)
         human_prompt = (
             f"Original user requirements:\n{state.get('user_prompt', '')}\n\n"
             f"Structured hypothesis:\n{hypothesis_text}\n\n"
             f"Previous evaluation feedback:\n{reflection}\n\n{history}"
         )
         for attempt in range(2):
-            response = invoke_with_deadline(llm, [
-                SystemMessage(content=CODER_SYSTEM),
-                HumanMessage(content=human_prompt),
-            ], settings.llm_request_timeout_sec)
+            response = invoke_with_deadline(
+                lambda: create_llm(settings),
+                [
+                    SystemMessage(content=CODER_SYSTEM),
+                    HumanMessage(content=human_prompt),
+                ],
+                settings.llm_request_timeout_sec,
+            )
             source = _strip_fences(_extract_text(response.content))
             if _satisfies_strategy_contract(source):
                 break
@@ -103,6 +109,7 @@ def coder_node(state: SwarmState, settings: Settings) -> dict:
                 "the factory extern \"C\" swarm::StrategyInterface* create_strategy(). Return source only."
             )
     except Exception as exc:
+        logger.warning("Strategy generation failed (%s)", type(exc).__name__)
         return {
             "workflow_error": f"C++ strategy generation failed: {exc}",
             "failure_stage": "coder",

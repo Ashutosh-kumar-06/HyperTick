@@ -171,12 +171,15 @@ def submit_and_evaluate_node(state: SwarmState, settings: Settings) -> dict:
 
     if not approved and not reflection:
         try:
-            llm = create_llm(settings)
             eval_input = json.dumps(outcome.model_dump(), indent=2)
-            response = invoke_with_deadline(llm, [
-                SystemMessage(content=EVALUATOR_SYSTEM),
-                HumanMessage(content=eval_input),
-            ], settings.llm_request_timeout_sec)
+            response = invoke_with_deadline(
+                lambda: create_llm(settings),
+                [
+                    SystemMessage(content=EVALUATOR_SYSTEM),
+                    HumanMessage(content=eval_input),
+                ],
+                settings.llm_request_timeout_sec,
+            )
             raw_text = response.content if isinstance(response.content, str) else str(response.content)
             reflection = raw_text.strip()
         except Exception as exc:

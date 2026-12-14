@@ -34,7 +34,6 @@ def researcher_node(state: SwarmState, settings: Settings) -> dict:
     task_id = state.get("task_id") or str(uuid.uuid4())
     prompt = state.get("user_prompt") or "Design a mean-reversion strategy for liquid US equities."
 
-    llm = None
     iteration = state.get("iteration", 0)
     max_iterations = state.get("max_iterations", settings.max_iterations)
     feedback = state.get("reflection_notes", "")
@@ -47,9 +46,9 @@ def researcher_node(state: SwarmState, settings: Settings) -> dict:
     messages = [SystemMessage(content=RESEARCHER_SYSTEM), HumanMessage(content=prompt)]
     for attempt in range(2):
         try:
-            if llm is None:
-                llm = create_llm(settings)
-            response = invoke_with_deadline(llm, messages, settings.llm_request_timeout_sec)
+            response = invoke_with_deadline(
+                lambda: create_llm(settings), messages, settings.llm_request_timeout_sec
+            )
             raw_text = _extract_text(response.content)
             data = json.loads(raw_text)
             hypothesis = StrategyHypothesis.model_validate(data)

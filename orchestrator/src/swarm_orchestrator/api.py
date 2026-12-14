@@ -486,8 +486,8 @@ def execute_graph(job_id: str, request: dict[str, Any]) -> None:
                     )
                 else:
                     serialized["refinement_message"] = (
-                        "The latest backtest completed, but we couldn't prepare the next refinement attempt. "
-                        "The latest metrics are available below."
+                        "The latest backtest completed, but we couldn't generate the next strategy. "
+                        "Check AI provider availability and try again; the latest metrics are below."
                     )
                 public_error = None
             else:
