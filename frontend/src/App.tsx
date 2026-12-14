@@ -328,9 +328,13 @@ function Dashboard({ account, onSignOut }: { account: Account; onSignOut: () => 
                 <div className="execution-steps">{['researcher','coder','compiler','backtesting_worker','evaluator'].map((stage, i) => {
                   const aliases: Record<string, string[]> = { researcher: ['researcher'], coder: ['coder'], compiler: ['compiler'], backtesting_worker: ['backtesting_worker'], evaluator: ['evaluator'] };
                   const found = stageEvents.some((event) => aliases[stage].includes(event.stage.toLowerCase()));
-                  const complete = job.status === 'completed' ? found || (stage === 'evaluator' && Boolean(result?.outcome)) : found;
                   const currentStage = (job.current_stage || jobStage).toLowerCase();
-                  const current = job.status === 'running' && !complete && aliases[stage].includes(currentStage);
+                  const activeIndex = ['researcher','coder','compiler','backtesting_worker','evaluator']
+                    .findIndex((name) => aliases[name].includes(currentStage));
+                  const complete = job.status === 'running'
+                    ? activeIndex > i
+                    : job.status === 'completed' ? found || (stage === 'evaluator' && Boolean(result?.outcome)) : found;
+                  const current = job.status === 'running' && activeIndex === i;
                   return <div key={stage} className={`execution-step ${complete ? 'done' : ''} ${current ? 'current' : ''}`}><span>{complete ? <Check size={14} /> : i + 1}</span><small>{titleForStage(stage)}</small></div>;
                 })}</div>
                 <div className="log-list">
