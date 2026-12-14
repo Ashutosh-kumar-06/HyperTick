@@ -121,25 +121,25 @@ The engine benchmark repeats a worker-only run; the API benchmark includes the f
 
 ## HTTPS deployment with Nginx
 
-The optional `https` Compose profile builds the production frontend and serves it through Nginx. Nginx redirects HTTP to HTTPS and proxies `/api` to the orchestrator. The configured public address is `54.206.200.67`; allow inbound TCP ports 80 and 443 on the server firewall/security group.
+The optional `https` Compose profile builds the production frontend and serves it through Nginx. Nginx redirects HTTP to HTTPS and proxies `/api` to the orchestrator. The configured hostname is `quantai01.duckdns.org` and currently resolves to `54.206.200.67`. Allow inbound TCP ports 80 and 443 on the server firewall/security group.
 
-1. On the Linux host, install Certbot 5.4 or newer. Obtain a short-lived IP certificate while port 80 is available and Nginx is stopped. Let’s Encrypt requires IP certificates to be short-lived (160 hours), so automated renewal is necessary.
+1. On the Linux host, obtain a Let's Encrypt certificate while port 80 is available and Nginx is stopped:
 
    ```sh
-   sudo certbot certonly --standalone --preferred-profile shortlived --ip-address 54.206.200.67
+   sudo certbot certonly --standalone -d quantai01.duckdns.org
    mkdir -p certs
-   sudo cp /etc/letsencrypt/live/54.206.200.67/fullchain.pem certs/fullchain.pem
-   sudo cp /etc/letsencrypt/live/54.206.200.67/privkey.pem certs/privkey.pem
+   sudo cp /etc/letsencrypt/live/quantai01.duckdns.org/fullchain.pem certs/fullchain.pem
+   sudo cp /etc/letsencrypt/live/quantai01.duckdns.org/privkey.pem certs/privkey.pem
    ```
 
-2. Set `CORS_ORIGINS=https://54.206.200.67` and the production secrets in `.env`. Then start the full stack and HTTPS gateway:
+2. Set `CORS_ORIGINS=https://quantai01.duckdns.org` and the production secrets in `.env`. Then start the full stack and HTTPS gateway:
 
    ```sh
    docker compose --profile full --profile https up --build -d
    docker compose --profile full --profile https ps
    ```
 
-3. Users can enter `http://54.206.200.67`; Nginx redirects them to `https://54.206.200.67`. Configure Certbot's renewal timer and a deploy hook to copy renewed files into `certs/` and recreate Nginx.
+3. Users can enter `http://quantai01.duckdns.org`; Nginx redirects them to `https://quantai01.duckdns.org`. Configure Certbot's renewal timer and a deploy hook to copy renewed files into `certs/` and recreate Nginx.
 
 The Nginx deployment image is defined in [`deploy/nginx/Dockerfile`](deploy/nginx/Dockerfile), with its HTTPS and API proxy rules in [`deploy/nginx/default.conf`](deploy/nginx/default.conf). The `certs/` directory is git-ignored.
 
