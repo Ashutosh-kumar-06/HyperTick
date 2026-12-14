@@ -127,28 +127,6 @@ services:
     profiles:
       - full
 
-  nginx:
-    build:
-      context: .
-      dockerfile: deploy/nginx/Dockerfile
-    restart: unless-stopped
-    depends_on:
-      orchestrator:
-        condition: service_healthy
-    ports:
-      - "80:80"
-      - "443:443"
-    volumes:
-      - ./certs:/etc/nginx/certs:ro
-    healthcheck:
-      test: ["CMD-SHELL", "test -s /var/run/nginx.pid"]
-      interval: 20s
-      timeout: 5s
-      retries: 3
-      start_period: 10s
-    profiles:
-      - https
-
 volumes:
   rabbitmq_data:
   redis_data:

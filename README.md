@@ -119,29 +119,61 @@ The engine benchmark repeats a worker-only run; the API benchmark includes the f
 - The consumer mounts the host Docker socket to create isolated strategy containers. Container restrictions provide defense in depth; the socket still grants control of the host Docker daemon. Run untrusted public workloads on a dedicated execution host.
 - RabbitMQ and Redis are private to the Compose network; MongoDB connections use the configured Atlas SRV URI. The optional cluster overlay scales consumers on one Docker host; it is not a multi-host scheduler.
 
-## HTTPS deployment with Nginx
+## EC2 HTTPS deployment (host Nginx)
 
-The optional `https` Compose profile builds the production frontend and serves it through Nginx. Nginx redirects HTTP to HTTPS and proxies `/api` to the orchestrator. The configured hostname is `quantai01.duckdns.org` and currently resolves to `54.206.200.67`. Allow inbound TCP ports 80 and 443 on the server firewall/security group.
+The production layout runs FastAPI, RabbitMQ, Redis, and consumers in Docker Compose. Nginx and Certbot run on the Amazon Linux EC2 host. Compose publishes only the API at `127.0.0.1:8000`; Redis and RabbitMQ have no host-published ports. Host Nginx serves the built React app from `/opt/trading-swarm/frontend/dist`, proxies `/api/` to `127.0.0.1:8000`, and uses the existing certificate for `quantai01.duckdns.org`. No certificate copy or replacement is needed. Allow inbound TCP ports 80 and 443 in the EC2 security group.
 
-1. On the Linux host, obtain a Let's Encrypt certificate while port 80 is available and Nginx is stopped:
+### First deployment or update
 
-   ```sh
-   sudo certbot certonly --standalone -d quantai01.duckdns.org
-   mkdir -p certs
-   sudo cp /etc/letsencrypt/live/quantai01.duckdns.org/fullchain.pem certs/fullchain.pem
-   sudo cp /etc/letsencrypt/live/quantai01.duckdns.org/privkey.pem certs/privkey.pem
-   ```
+The commands below assume the repository is checked out at `/opt/trading-swarm`, the existing certificate is present, and a production `.env` is configured. Do not commit or paste `.env` secrets. Set `CORS_ORIGINS=https://quantai01.duckdns.org` in that file.
 
-2. Set `CORS_ORIGINS=https://quantai01.duckdns.org` and the production secrets in `.env`. Then start the full stack and HTTPS gateway:
+```sh
+cd /opt/trading-swarm
+git pull --ff-only
 
-   ```sh
-   docker compose --profile full --profile https up --build -d
-   docker compose --profile full --profile https ps
-   ```
+# Build frontend files into the host-served directory (Node runs as a one-shot container).
+docker run --rm -v /opt/trading-swarm/frontend:/app -w /app node:22-alpine sh -c 'npm ci && npm run build'
 
-3. Users can enter `http://quantai01.duckdns.org`; Nginx redirects them to `https://quantai01.duckdns.org`. Configure Certbot's renewal timer and a deploy hook to copy renewed files into `certs/` and recreate Nginx.
+# Check configuration and update the application stack. --remove-orphans removes the old
+# Docker Nginx gateway from this Compose project after its service was removed.
+docker compose -f docker-compose.yml -f docker-compose.cluster.yml --profile full config --quiet
+docker compose -f docker-compose.yml -f docker-compose.cluster.yml --profile full \
+  up --build -d --remove-orphans --scale consumer="${CONSUMER_REPLICAS:-5}"
 
-The Nginx deployment image is defined in [`deploy/nginx/Dockerfile`](deploy/nginx/Dockerfile), with its HTTPS and API proxy rules in [`deploy/nginx/default.conf`](deploy/nginx/default.conf). The `certs/` directory is git-ignored.
+# Install the host Nginx virtual host and renewal reload hook.
+sudo install -m 0644 nginx/default.conf /etc/nginx/conf.d/default.conf
+sudo install -m 0755 deploy/ec2/certbot-deploy-hook.sh \
+  /etc/letsencrypt/renewal-hooks/deploy/50-hypertick-reload-nginx
+
+# Validate app health and the host Nginx config, then start/reload the host service.
+curl -fsS http://127.0.0.1:8000/api/health
+sudo nginx -t
+sudo systemctl enable --now nginx
+sudo systemctl reload nginx
+```
+
+The install replaces `/etc/nginx/conf.d/default.conf`, including the old `/etc/nginx/certs/...` paths. If `nginx -t` still reports `/etc/nginx/certs` or an `orchestrator` upstream, locate any other enabled stale copy with `sudo grep -RInE '/etc/nginx/certs|proxy_pass http://orchestrator' /etc/nginx` and disable that old HyperTick config before re-testing.
+
+If deploying on a new Amazon Linux host, install Docker, Nginx, and Git first. Amazon Linux 2023 uses `sudo dnf install -y docker nginx git curl`; Amazon Linux 2 uses `sudo amazon-linux-extras install -y docker nginx1` and `sudo yum install -y git curl`. Enable Docker with `sudo systemctl enable --now docker`. Install Docker Compose v2 as a CLI plugin using [Docker's Linux install instructions](https://docs.docker.com/compose/install/linux/). Certbot and its existing renewal configuration should already be present as described above. `deploy/ec2/user-data.sh` automates these bootstrap steps, installs Compose if absent, and refuses to start when `.env` or the existing certificate is missing.
+
+### Validate deployment and renewal
+
+Run these after deployment; expected health response includes `{"status":"ok"}` (additional fields may be returned), and HTTPS/API requests should return HTTP 200:
+
+```sh
+cd /opt/trading-swarm
+docker compose -f docker-compose.yml -f docker-compose.cluster.yml --profile full ps
+docker compose -f docker-compose.yml -f docker-compose.cluster.yml --profile full logs --tail=100 orchestrator consumer
+curl -i http://127.0.0.1:8000/api/health
+sudo nginx -t
+curl -I https://quantai01.duckdns.org/
+curl -i https://quantai01.duckdns.org/api/health
+sudo certbot renew --dry-run
+```
+
+Check the existing challenge method without changing it using `sudo grep -E '^(authenticator|webroot_path|server)' /etc/letsencrypt/renewal/quantai01.duckdns.org.conf`. The deployment leaves that renewal configuration untouched. Certbot runs the executable deploy hook in `deploy/ec2/certbot-deploy-hook.sh` after a successful renewal, which reloads host Nginx so it uses the renewed files.
+
+The host virtual host is [`nginx/default.conf`](nginx/default.conf). The previous Docker Nginx service, Dockerfile, and certificate bind mount have been removed. Compose's internal service names, networks, API port binding, volumes, health checks, and dependencies remain unchanged.
 
 ## Live interview checklist
 
