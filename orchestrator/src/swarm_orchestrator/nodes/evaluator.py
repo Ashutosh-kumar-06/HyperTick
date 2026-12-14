@@ -22,6 +22,7 @@ from swarm_orchestrator.broker.rabbitmq import (
 from swarm_orchestrator.broker.redis_cache import AgentMemoryCache
 from swarm_orchestrator.config import Settings
 from swarm_orchestrator.llm_factory import create_llm
+from swarm_orchestrator.llm_invocation import invoke_with_deadline
 from swarm_orchestrator.prompts import EVALUATOR_SYSTEM
 from swarm_orchestrator.state import BacktestMetrics, BacktestOutcome, SwarmState
 
@@ -172,10 +173,10 @@ def submit_and_evaluate_node(state: SwarmState, settings: Settings) -> dict:
         try:
             llm = create_llm(settings)
             eval_input = json.dumps(outcome.model_dump(), indent=2)
-            response = llm.invoke([
+            response = invoke_with_deadline(llm, [
                 SystemMessage(content=EVALUATOR_SYSTEM),
                 HumanMessage(content=eval_input),
-            ])
+            ], settings.llm_request_timeout_sec)
             raw_text = response.content if isinstance(response.content, str) else str(response.content)
             reflection = raw_text.strip()
         except Exception as exc:

@@ -11,6 +11,7 @@ from pydantic import ValidationError
 from swarm_orchestrator.broker.crdt_state import SwarmStateCRDT
 from swarm_orchestrator.config import Settings
 from swarm_orchestrator.llm_factory import create_llm
+from swarm_orchestrator.llm_invocation import invoke_with_deadline
 from swarm_orchestrator.prompts import RESEARCHER_SYSTEM
 from swarm_orchestrator.state import StrategyHypothesis, SwarmState
 
@@ -48,7 +49,7 @@ def researcher_node(state: SwarmState, settings: Settings) -> dict:
         try:
             if llm is None:
                 llm = create_llm(settings)
-            response = llm.invoke(messages)
+            response = invoke_with_deadline(llm, messages, settings.llm_request_timeout_sec)
             raw_text = _extract_text(response.content)
             data = json.loads(raw_text)
             hypothesis = StrategyHypothesis.model_validate(data)

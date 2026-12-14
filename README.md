@@ -51,6 +51,14 @@ python -m pip install -r scripts/requirements-ingest.txt
 python scripts/generate_sample_data.py --large -o data/sample_spy_ticks.arrow
 ```
 
+For a smaller, deterministic rising-price smoke-test dataset, generate a separate ID with:
+
+```sh
+python scripts/generate_sample_data.py -n 50000 --scenario steady_uptrend -o data/sample_spy_uptrend_50k.arrow
+```
+
+This synthetic path is designed to make a simple long-only trend-following demo easier to inspect; it is not market data and does not guarantee that an LLM-generated strategy will pass every KPI or execution limit.
+
 Start all backend services:
 
 ```powershell
@@ -115,6 +123,7 @@ The engine benchmark repeats a worker-only run; the API benchmark includes the f
 ## Operations and security
 
 - `GET /api/health` checks that the API process responds. `GET /api/ready` reports database, broker, consumer and worker availability. `GET /api/data-sources/alpaca/status` checks provider access without returning credentials.
+- LLM requests have a 45-second total deadline by default (`LLM_REQUEST_TIMEOUT_SEC`); a stalled model call fails the job instead of leaving it running indefinitely.
 - Full Compose requires signed-in accounts; API endpoints accept seven-day JWT sessions and still support configured static bearer tokens for service integrations. Set a strong `JWT_SECRET`, exact `CORS_ORIGINS`, and replace example database and broker credentials before deployment.
 - The consumer mounts the host Docker socket to create isolated strategy containers. Container restrictions provide defense in depth; the socket still grants control of the host Docker daemon. Run untrusted public workloads on a dedicated execution host.
 - RabbitMQ and Redis are private to the Compose network; MongoDB connections use the configured Atlas SRV URI. The optional cluster overlay scales consumers on one Docker host; it is not a multi-host scheduler.

@@ -9,6 +9,7 @@ from swarm_orchestrator.config import Settings
 
 def create_llm(settings: Settings) -> BaseChatModel:
     provider = settings.llm_provider.lower().strip()
+    timeout = settings.llm_request_timeout_sec
 
     if provider == "gemini":
         from langchain_google_genai import ChatGoogleGenerativeAI
@@ -19,6 +20,8 @@ def create_llm(settings: Settings) -> BaseChatModel:
             model=settings.llm_model,
             temperature=settings.llm_temperature,
             google_api_key=settings.gemini_api_key,
+            timeout=timeout,
+            max_retries=1,
         )
 
     if provider == "openai":
@@ -30,6 +33,8 @@ def create_llm(settings: Settings) -> BaseChatModel:
             model=settings.llm_model,
             temperature=settings.llm_temperature,
             api_key=settings.openai_api_key,
+            timeout=timeout,
+            max_retries=0,
         )
 
     if provider == "groq":
@@ -41,6 +46,8 @@ def create_llm(settings: Settings) -> BaseChatModel:
             model=settings.llm_model,
             temperature=settings.llm_temperature,
             api_key=settings.groq_api_key,
+            timeout=timeout,
+            max_retries=0,
         )
 
     raise ValueError(f"Unsupported LLM_PROVIDER: {settings.llm_provider}. Use 'openai', 'gemini', or 'groq'.")

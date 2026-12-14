@@ -10,6 +10,8 @@ from swarm_orchestrator.broker.crdt_state import SwarmStateCRDT
 from swarm_orchestrator.broker.redis_cache import AgentMemoryCache
 from swarm_orchestrator.config import Settings
 from swarm_orchestrator.llm_factory import create_llm
+from swarm_orchestrator.job_progress import set_current_stage
+from swarm_orchestrator.llm_invocation import invoke_with_deadline
 from swarm_orchestrator.prompts import CODER_SYSTEM
 from swarm_orchestrator.state import SwarmState
 
@@ -51,6 +53,7 @@ def _satisfies_strategy_contract(source: str) -> bool:
 
 def coder_node(state: SwarmState, settings: Settings) -> dict:
     task_id = state.get("task_id", "")
+    set_current_stage(task_id, "coder")
     crdt = None
     if settings.enable_crdt_sync:
         crdt = SwarmStateCRDT(settings.redis_url, settings.crdt_node_id or None)
@@ -85,11 +88,11 @@ def coder_node(state: SwarmState, settings: Settings) -> dict:
             f"Structured hypothesis:\n{hypothesis_text}\n\n"
             f"Previous evaluation feedback:\n{reflection}\n\n{history}"
         )
-        for attempt in range(3):
-            response = llm.invoke([
+        for attempt in range(2):
+            response = invoke_with_deadline(llm, [
                 SystemMessage(content=CODER_SYSTEM),
                 HumanMessage(content=human_prompt),
-            ])
+            ], settings.llm_request_timeout_sec)
             source = _strip_fences(_extract_text(response.content))
             if _satisfies_strategy_contract(source):
                 break

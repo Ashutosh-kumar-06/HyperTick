@@ -14,6 +14,7 @@ class Settings(BaseSettings):
     groq_api_key: str = ""
     llm_model: str = "gpt-4o"
     llm_temperature: float = 0.0
+    llm_request_timeout_sec: float = 45.0
 
     crdt_node_id: str = ""
     enable_crdt_sync: bool = False
