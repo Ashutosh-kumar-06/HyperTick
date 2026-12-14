@@ -230,7 +230,9 @@ def submit_and_evaluate_node(state: SwarmState, settings: Settings) -> dict:
         "reflection_notes": reflection,
         "workflow_error": reflection if reflection.startswith("Strategy result persistence failed:") else "",
         "failure_stage": "persistence" if reflection.startswith("Strategy result persistence failed:") else "",
-        "iteration_log": [f"[evaluator] status={outcome.status} approved={approved}"],
+        "iteration_log": [
+            f"[evaluator] {'Strategy meets evaluation criteria' if approved else ('Backtest completed; strategy needs refinement. ' + reflection if outcome.status == 'success' else 'Backtest could not complete successfully') }"
+        ],
     }
 
 

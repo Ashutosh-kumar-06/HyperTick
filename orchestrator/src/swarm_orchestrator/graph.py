@@ -33,6 +33,6 @@ def build_graph(settings: Settings | None = None):
         lambda state: "end" if state.get("workflow_error") else "evaluator",
         {"evaluator": "evaluator", "end": END},
     )
-    graph.add_conditional_edges("evaluator", should_reflect, {"coder": "coder", "end": END})
+    graph.add_conditional_edges("evaluator", should_reflect, {"coder": "researcher", "end": END})
 
     return graph.compile()

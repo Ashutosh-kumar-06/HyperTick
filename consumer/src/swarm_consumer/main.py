@@ -10,7 +10,7 @@ import pika
 from pika.exceptions import UnroutableError
 
 from swarm_consumer.config import ConsumerSettings
-from swarm_consumer.sandbox import SandboxRunner
+from swarm_consumer.sandbox import SandboxRunner, verify_worker_runtime
 
 EXCHANGE = "trading_swarm_exchange"
 TASK_QUEUE = "backtest_tasks"
@@ -100,6 +100,8 @@ def main() -> None:
     settings = ConsumerSettings()
     runner = SandboxRunner(settings)
     instance = settings.consumer_instance_id or "consumer-local"
+    verify_worker_runtime(runner.client, settings.worker_image)
+    print(f"[{instance}] Docker Engine and worker image verified.", flush=True)
 
     params = pika.URLParameters(settings.rabbitmq_url)
     connection = pika.BlockingConnection(params)

@@ -48,11 +48,11 @@ class ApiAuthenticationTests(unittest.TestCase):
 
         collection = Collection()
         with patch.object(api, "jobs_collection", return_value=collection), patch.object(
-            api.graph, "invoke", return_value={
+            api.graph, "stream", return_value=iter([{
                 "workflow_error": "private provider response and credential context",
                 "failure_stage": "researcher",
                 "user_prompt": "private prompt",
-            }
+            }])
         ):
             api.execute_graph("job-1", {})
 
@@ -60,6 +60,43 @@ class ApiAuthenticationTests(unittest.TestCase):
         self.assertEqual(final["status"], "failed")
         self.assertNotIn("private", str(final))
         self.assertNotIn("workflow_error", final.get("result", {}))
+
+    def test_completed_metrics_remain_completed_if_refinement_stops(self):
+        from swarm_orchestrator import api
+        from swarm_orchestrator.state import BacktestMetrics, BacktestOutcome
+
+        class Collection:
+            updates = []
+
+            def update_one(self, query, update):
+                self.updates.append(update["$set"])
+
+        collection = Collection()
+        completed = BacktestOutcome(
+            task_id="private-task",
+            status="success",
+            metrics=BacktestMetrics(ticks_processed=12, completed_trades=1),
+        )
+        with patch.object(api, "jobs_collection", return_value=collection), patch.object(
+            api.graph, "stream", return_value=iter([{
+                "outcome": completed,
+                "approved": False,
+                "reflection_notes": "private provider error details",
+                "workflow_error": "private provider error details",
+                "failure_stage": "researcher",
+                "iteration": 1,
+                "max_iterations": 3,
+                "iteration_log": [],
+            }])
+        ):
+            api.execute_graph("private-task", {"max_iterations": 3})
+
+        final = collection.updates[-1]
+        self.assertEqual(final["status"], "completed")
+        self.assertIsNone(final["error"])
+        self.assertEqual(final["result"]["refinement_status"], "stopped")
+        self.assertNotIn("private", final["result"]["refinement_message"])
+        self.assertEqual(final["result"]["outcome"]["metrics"]["ticks_processed"], 12)
 
 
 if __name__ == "__main__":

@@ -25,20 +25,6 @@ services:
       timeout: 3s
       retries: 5
 
-  mongodb:
-    image: mongo:7
-    restart: unless-stopped
-    volumes:
-      - mongo_data:/data/db
-    environment:
-      MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USERNAME:?set MONGO_ROOT_USERNAME}
-      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?set MONGO_ROOT_PASSWORD}
-    healthcheck:
-      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-
   worker_image_builder:
     image: trading-swarm-worker:latest
     build:
@@ -51,8 +37,8 @@ services:
 
   orchestrator:
     build:
-      context: ./orchestrator
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: orchestrator/Dockerfile
     command: ["uvicorn", "swarm_orchestrator.api:app", "--host", "0.0.0.0", "--port", "8000"]
     restart: unless-stopped
     ports:
@@ -62,12 +48,10 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-      mongodb:
-        condition: service_healthy
     environment:
       RABBITMQ_URL: ${RABBITMQ_URL:?set RABBITMQ_URL for the Compose network}
       REDIS_URL: ${REDIS_URL:?set REDIS_URL for the Compose network}
-      MONGODB_URL: ${MONGODB_URL:?set MONGODB_URL for the Compose network}
+      MONGODB_URL: ${MONGODB_URL:?set MONGODB_URL to your MongoDB Atlas URI}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       GROQ_API_KEY: ${GROQ_API_KEY:-}
@@ -84,9 +68,10 @@ services:
       MAX_LATENCY_US: ${MAX_LATENCY_US:-50.0}
       MIN_SHARPE_RATIO: ${MIN_SHARPE_RATIO:-1.0}
       MIN_COMPLETED_TRADES: ${MIN_COMPLETED_TRADES:-0}
-      MAX_ITERATIONS: ${MAX_ITERATIONS:-5}
+      MAX_ITERATIONS: ${MAX_ITERATIONS:-3}
       BACKTEST_TIMEOUT_SEC: ${BACKTEST_TIMEOUT_SEC:-30}
-      AUTH_REQUIRED: ${AUTH_REQUIRED:-false}
+      AUTH_REQUIRED: "true"
+      JWT_SECRET: ${JWT_SECRET:-}
       API_TOKENS_JSON: ${API_TOKENS_JSON:?set API_TOKENS_JSON to a JSON object}
       MAX_REQUEST_BODY_BYTES: ${MAX_REQUEST_BODY_BYTES:-32768}
       MAX_JOBS_PER_USER_PER_DAY: ${MAX_JOBS_PER_USER_PER_DAY:-100}
@@ -96,7 +81,6 @@ services:
       CRDT_NODE_ID: ${CRDT_NODE_ID:-}
     volumes:
       - ./data:/app/data:rw
-      - ./scripts:/app/scripts:ro
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=2)"]
       interval: 15s
@@ -118,7 +102,7 @@ services:
         condition: service_healthy
     environment:
       RABBITMQ_URL: ${RABBITMQ_URL:?set RABBITMQ_URL for the Compose network}
-      MONGODB_URL: ${MONGODB_URL:?set MONGODB_URL for the Compose network}
+      MONGODB_URL: ${MONGODB_URL:?set MONGODB_URL to your MongoDB Atlas URI}
       DOCKER_HOST: unix:///var/run/docker.sock
       WORKER_IMAGE: trading-swarm-worker:latest
       WORKER_TIMEOUT_SEC: "5"
@@ -134,12 +118,17 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
       - ./data:/data:ro
       - worker_scratch:/tmp/swarm_workers
+    healthcheck:
+      test: ["CMD", "python", "-c", "import sys; sys.exit(0 if b'swarm-consumer' in open('/proc/1/cmdline', 'rb').read() else 1)"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 15s
     profiles:
       - full
 
 volumes:
   rabbitmq_data:
   redis_data:
-  mongo_data:
   worker_scratch:
     name: ${WORKER_SCRATCH_VOLUME:-hypertick_worker_scratch}

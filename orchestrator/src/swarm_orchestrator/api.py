@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import logging
 import hmac
+import base64
+import hashlib
 import json
 import math
 import os
 import re
+import secrets
+import time
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
@@ -20,7 +24,8 @@ from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request, R
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
-from pymongo import MongoClient
+from pymongo import MongoClient, ReturnDocument
+from pymongo.errors import DuplicateKeyError
 
 from swarm_orchestrator.config import Settings
 from swarm_orchestrator.graph import build_graph
@@ -47,17 +52,105 @@ def jobs_collection():
     return database.backtest_jobs
 
 
+def auth_database():
+    database = mongo_client.get_default_database()
+    if database is None:
+        raise HTTPException(status_code=503, detail={"message": "Account service is temporarily unavailable."})
+    return database
+
+
+def _b64url(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def _jwt_secret() -> bytes:
+    configured = os.getenv("JWT_SECRET", "").strip()
+    if configured:
+        return configured.encode("utf-8")
+    # Keep locally generated signing keys stable across API restarts without
+    # requiring the user to create a separate secret for a local demo.
+    database = auth_database()
+    record = database.app_secrets.find_one_and_update(
+        {"_id": "jwt-signing-key"},
+        {"$setOnInsert": {"value": secrets.token_urlsafe(48)}},
+        upsert=True,
+        return_document=ReturnDocument.AFTER,
+    )
+    return record["value"].encode("utf-8")
+
+
+def _create_jwt(user: dict[str, Any]) -> str:
+    now = int(time.time())
+    header = _b64url(json.dumps({"alg": "HS256", "typ": "JWT"}, separators=(",", ":")).encode())
+    payload = _b64url(json.dumps({
+        "sub": str(user["_id"]), "email": user["email"], "name": user["name"],
+        "iat": now, "exp": now + 7 * 24 * 60 * 60,
+    }, separators=(",", ":")).encode())
+    signing_input = f"{header}.{payload}".encode("ascii")
+    signature = hmac.new(_jwt_secret(), signing_input, hashlib.sha256).digest()
+    return f"{header}.{payload}.{_b64url(signature)}"
+
+
+def _decode_jwt(token: str) -> dict[str, Any] | None:
+    try:
+        header, payload, signature = token.split(".")
+        signing_input = f"{header}.{payload}".encode("ascii")
+        header_data = json.loads(base64.urlsafe_b64decode(header + "=" * (-len(header) % 4)))
+        if header_data != {"alg": "HS256", "typ": "JWT"}:
+            return None
+        expected = _b64url(hmac.new(_jwt_secret(), signing_input, hashlib.sha256).digest())
+        if not hmac.compare_digest(expected, signature):
+            return None
+        claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+        if not isinstance(claims, dict):
+            return None
+        if not isinstance(claims.get("sub"), str) or int(claims.get("exp", 0)) <= int(time.time()):
+            return None
+        return claims
+    except (ValueError, TypeError, KeyError, json.JSONDecodeError):
+        return None
+
+
+def _password_hash(password: str, salt: bytes | None = None) -> str:
+    salt = salt or secrets.token_bytes(16)
+    digest = hashlib.scrypt(password.encode("utf-8"), salt=salt, n=2**14, r=8, p=1, dklen=32)
+    return f"scrypt${_b64url(salt)}${_b64url(digest)}"
+
+
+def _password_matches(password: str, encoded: str) -> bool:
+    try:
+        algorithm, salt_text, digest_text = encoded.split("$")
+        if algorithm != "scrypt":
+            return False
+        salt = base64.urlsafe_b64decode(salt_text + "=" * (-len(salt_text) % 4))
+        expected = base64.urlsafe_b64decode(digest_text + "=" * (-len(digest_text) % 4))
+        actual = hashlib.scrypt(password.encode("utf-8"), salt=salt, n=2**14, r=8, p=1, dklen=32)
+        return hmac.compare_digest(actual, expected)
+    except (ValueError, TypeError):
+        return False
+
+
+def _public_user(user: dict[str, Any]) -> dict[str, str]:
+    return {"user_id": str(user["_id"]), "name": user["name"], "email": user["email"]}
+
+
 def authenticated_user(request: Request) -> str:
-    if not settings.auth_required:
+    authorization = request.headers.get("authorization", "")
+    if not settings.auth_required and not authorization:
         return "local"
+    scheme, _, supplied = authorization.partition(" ")
+    if scheme.lower() == "bearer" and supplied:
+        claims = _decode_jwt(supplied)
+        if claims:
+            user = auth_database().users.find_one({"_id": claims["sub"]}, {"_id": 1})
+            if user:
+                return str(user["_id"])
     try:
         configured = json.loads(settings.api_tokens_json)
     except json.JSONDecodeError as exc:
         raise HTTPException(status_code=503, detail={"code": "auth_misconfigured", "message": "Authentication is unavailable"}) from exc
     if not isinstance(configured, dict) or not configured:
         raise HTTPException(status_code=503, detail={"code": "auth_misconfigured", "message": "Authentication is unavailable"})
-    authorization = request.headers.get("authorization", "")
-    scheme, _, supplied = authorization.partition(" ")
     if scheme.lower() != "bearer" or not supplied:
         raise HTTPException(status_code=401, detail={"code": "authentication_required", "message": "Authentication required"})
     for user_id, token in configured.items():
@@ -95,7 +188,42 @@ class RunRequest(BaseModel):
 
     prompt: str = Field(min_length=1, max_length=20_000)
     dataset_id: str = Field(default="sample_spy_ticks.arrow", min_length=1, max_length=128)
-    max_iterations: int | None = Field(default=None, ge=1, le=20)
+    max_iterations: int | None = Field(default=None, ge=1, le=3)
+
+
+class SignupRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+
+    name: str = Field(min_length=2, max_length=80)
+    email: str = Field(min_length=5, max_length=254)
+    password: str = Field(min_length=10, max_length=128)
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Enter your name.")
+        return value.strip()
+
+    @field_validator("email")
+    @classmethod
+    def validate_email(cls, value: str) -> str:
+        value = value.lower().strip()
+        if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", value):
+            raise ValueError("Enter a valid email address.")
+        return value
+
+
+class LoginRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+
+    email: str = Field(min_length=5, max_length=254)
+    password: str = Field(min_length=1, max_length=128)
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, value: str) -> str:
+        return value.lower().strip()
 
 
 class AlpacaImportRequest(BaseModel):
@@ -161,7 +289,7 @@ class AlpacaImportRequest(BaseModel):
 class RunResponse(BaseModel):
     task_id: str = ""
     iteration: int = 0
-    max_iterations: int = 5
+    max_iterations: int = 3
     user_prompt: str = ""
     dataset_id: str = ""
     hypothesis: str = ""
@@ -294,7 +422,7 @@ def execute_alpaca_import(job_id: str, request: dict[str, Any]) -> None:
             message = str(exc)[:400]
         else:
             logger.exception("Alpaca import job %s failed", job_id)
-            message = "Import failed during processing. Check the backend logs using the import job ID."
+            message = "We couldn't prepare this dataset. Check the selected date range and data options, then try again."
         collection.update_one(
             {"job_id": job_id},
             {"$set": {"status": "failed", "stage": "FAILED", "error": message, "updated_at": now, "completed_at": now},
@@ -336,11 +464,29 @@ def execute_graph(job_id: str, request: dict[str, Any]) -> None:
             serialized["hypothesis"] = hypothesis.model_dump()
 
         if result.get("workflow_error"):
-            job_status = "failed"
-            public_error = {
-                "code": str(result.get("failure_stage", "workflow_error"))[:64],
-                "message": "Backtest workflow failed; contact the operator with the job ID",
-            }
+            if getattr(outcome, "status", None) == "success" and getattr(outcome, "metrics", None) is not None:
+                # Preserve a valid completed backtest if a later refinement or
+                # persistence step fails. Do not label returned metrics as a
+                # failed execution.
+                job_status = "completed"
+                serialized["refinement_status"] = "stopped"
+                if result.get("failure_stage") == "persistence":
+                    serialized["refinement_message"] = (
+                        "The backtest passed evaluation, but we couldn't save the approved strategy to your account. "
+                        "The completed metrics are available below."
+                    )
+                else:
+                    serialized["refinement_message"] = (
+                        "The latest backtest completed, but we couldn't prepare the next refinement attempt. "
+                        "The latest metrics are available below."
+                    )
+                public_error = None
+            else:
+                job_status = "failed"
+                public_error = {
+                    "code": str(result.get("failure_stage", "workflow_error"))[:64],
+                    "message": "We couldn't complete this strategy run. Try adjusting the strategy description or dataset.",
+                }
         elif getattr(outcome, "status", None) == "timeout":
             job_status = "timed_out"
             public_error = None
@@ -355,6 +501,7 @@ def execute_graph(job_id: str, request: dict[str, Any]) -> None:
         serialized.pop("failure_stage", None)
         serialized.pop("user_prompt", None)
         serialized.pop("strategy_source", None)
+        serialized["max_iterations"] = request.get("max_iterations", settings.max_iterations)
         if isinstance(serialized.get("outcome"), dict):
             serialized["outcome"].pop("stderr", None)
             serialized["outcome"].pop("stdout", None)
@@ -416,6 +563,40 @@ app.add_middleware(
     allow_methods=["GET", "POST"],
     allow_headers=["Content-Type", "Authorization"],
 )
+
+
+@app.post("/api/auth/signup", status_code=status.HTTP_201_CREATED)
+async def signup(request: SignupRequest):
+    users = auth_database().users
+    users.create_index("email", unique=True)
+    user = {
+        "_id": str(uuid.uuid4()),
+        "name": request.name,
+        "email": request.email,
+        "password_hash": _password_hash(request.password),
+        "created_at": now_utc(),
+    }
+    try:
+        users.insert_one(user)
+    except DuplicateKeyError as exc:
+        raise HTTPException(status_code=409, detail={"message": "An account with this email already exists."}) from exc
+    return {"access_token": _create_jwt(user), "token_type": "bearer", "user": _public_user(user)}
+
+
+@app.post("/api/auth/login")
+async def login(request: LoginRequest):
+    user = auth_database().users.find_one({"email": request.email})
+    if not user or not _password_matches(request.password, user.get("password_hash", "")):
+        raise HTTPException(status_code=401, detail={"message": "Email or password is incorrect."})
+    return {"access_token": _create_jwt(user), "token_type": "bearer", "user": _public_user(user)}
+
+
+@app.get("/api/auth/me")
+async def current_account(user_id: str = Depends(authenticated_user)):
+    user = auth_database().users.find_one({"_id": user_id})
+    if not user:
+        raise HTTPException(status_code=401, detail={"message": "Please sign in again."})
+    return _public_user(user)
 
 
 @app.get("/api/datasets")
@@ -592,7 +773,7 @@ async def submit_backtest(
         request_bytes = settings.max_request_body_bytes + 1
     enforce_submission_limits(user_id, request_bytes)
     job_id = str(uuid.uuid4())
-    maximum = request.max_iterations if request.max_iterations is not None else settings.max_iterations
+    maximum = min(request.max_iterations if request.max_iterations is not None else settings.max_iterations, 3)
     collection = jobs_collection()
     created = now_utc()
     collection.insert_one({
@@ -643,7 +824,7 @@ async def run_backtest_legacy(
     except ValueError:
         request_bytes = settings.max_request_body_bytes + 1
     enforce_submission_limits(user_id, request_bytes)
-    maximum = request.max_iterations if request.max_iterations is not None else settings.max_iterations
+    maximum = min(request.max_iterations if request.max_iterations is not None else settings.max_iterations, 3)
     try:
         result = graph.invoke({
             "user_prompt": request.prompt,
@@ -686,19 +867,50 @@ async def health_check():
 
 @app.get("/api/ready")
 async def readiness_check(response: Response):
+    components = {
+        "api": "available",
+        "mongodb": "unavailable",
+        "redis": "unavailable",
+        "rabbitmq": "unavailable",
+        "consumer": "unavailable",
+        "worker": "unavailable",
+    }
     try:
         mongo_client.admin.command("ping")
+        components["mongodb"] = "available"
+    except Exception:
+        pass
+    try:
         redis_client = redis.from_url(settings.redis_url, socket_connect_timeout=1, socket_timeout=1)
         try:
             redis_client.ping()
+            components["redis"] = "available"
         finally:
             redis_client.close()
+    except Exception:
+        pass
+    try:
         connection = pika.BlockingConnection(pika.URLParameters(settings.rabbitmq_url))
-        connection.close()
-    except Exception as exc:
+        components["rabbitmq"] = "available"
+        try:
+            channel = connection.channel()
+            queue_state = channel.queue_declare(queue="backtest_tasks", passive=True)
+            consumer_count = queue_state.method.consumer_count
+            components["consumer"] = "available" if consumer_count > 0 else "unavailable"
+            # A consumer only subscribes after verifying its Docker Engine and
+            # the configured worker image during startup.
+            components["worker"] = "available" if consumer_count > 0 else "unavailable"
+        except Exception:
+            components["consumer"] = "unavailable"
+            components["worker"] = "unavailable"
+        finally:
+            connection.close()
+    except Exception:
+        pass
+    if any(components[name] != "available" for name in ("mongodb", "redis", "rabbitmq", "consumer", "worker")):
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
-        return {"status": "not_ready", "reason": type(exc).__name__}
-    return {"status": "ready"}
+        return {"status": "not_ready", "components": components}
+    return {"status": "ready", "components": components}
 
 
 @app.middleware("http")

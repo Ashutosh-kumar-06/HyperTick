@@ -17,6 +17,15 @@ from pymongo import MongoClient
 from swarm_consumer.config import ConsumerSettings
 
 
+def verify_worker_runtime(client: docker.DockerClient, worker_image: str) -> None:
+    """Fail before consuming tasks if Docker or the prebuilt worker image is unavailable."""
+    try:
+        client.ping()
+        client.images.get(worker_image)
+    except Exception as exc:
+        raise RuntimeError("Docker Engine or the configured worker image is unavailable") from exc
+
+
 def _get_host_data_source(client: docker.DockerClient, fallback: str) -> str:
     container_id = os.environ.get("HOSTNAME")
     if container_id:

@@ -18,5 +18,69 @@
       "seed": 42,
       "generator": "scripts/generate_sample_data.py"
     }
+  },
+  "alpaca_spy_iex_bars_2024_01_03_2024_01_03": {
+    "dataset_id": "alpaca_spy_iex_bars_2024_01_03_2024_01_03",
+    "symbol": "SPY",
+    "data_provider": "alpaca",
+    "source": "alpaca",
+    "feed": "iex",
+    "start_date": "2024-01-03",
+    "end_date": "2024-01-03",
+    "record_count": 397,
+    "record_counts": {
+      "bars": 397
+    },
+    "raw_paths": {
+      "bars": "raw/alpaca/SPY/2024_01_03_2024_01_03/bars.jsonl"
+    },
+    "timestamp_unit": "ns",
+    "schema_version": 2,
+    "created_at": "2026-12-13T12:40:49.598410+00:00",
+    "data_type": "bars",
+    "synthetic": false,
+    "is_synthetic": false,
+    "backtest_compatible": false,
+    "status": "raw_import_complete",
+    "data_quality_summary": {
+      "raw_records_preserved": true,
+      "normalized_arrow_generated": false
+    }
+  },
+  "alpaca_spy_iex_2024_01_03T14_30_00Z_2024_01_03T14_31_00Z": {
+    "dataset_id": "alpaca_spy_iex_2024_01_03T14_30_00Z_2024_01_03T14_31_00Z",
+    "symbol": "SPY",
+    "data_provider": "alpaca",
+    "source": "alpaca",
+    "feed": "iex",
+    "start_date": "2024-01-03",
+    "end_date": "2024-01-03",
+    "record_count": 45,
+    "rows": 45,
+    "trade_count": 45,
+    "quote_count": 5442,
+    "bars_count": null,
+    "timestamp_unit": "ns",
+    "schema_version": 2,
+    "created_at": "2026-12-13T12:41:09.220585+00:00",
+    "output_path": "alpaca_spy_iex_2024_01_03T14_30_00Z_2024_01_03T14_31_00Z.arrow",
+    "arrow_path": "data\\alpaca_spy_iex_2024_01_03T14_30_00Z_2024_01_03T14_31_00Z.arrow",
+    "parquet_path": "data\\processed\\alpaca\\SPY\\2024_01_03T14_30_00Z_2024_01_03T14_31_00Z.parquet",
+    "raw_paths": {
+      "trades": "raw\\alpaca\\SPY\\2024_01_03T14_30_00Z_2024_01_03T14_31_00Z\\trades.jsonl",
+      "quotes": "raw\\alpaca\\SPY\\2024_01_03T14_30_00Z_2024_01_03T14_31_00Z\\quotes.jsonl"
+    },
+    "data_quality_summary": {
+      "missing_quotes": 0,
+      "stale_quotes": 0,
+      "crossed_quotes": 0,
+      "duplicate_trade_timestamps": 0,
+      "excluded_canceled_or_incorrect_trade_updates": 0,
+      "max_quote_age_ms": 1000.0,
+      "unmatched_or_stale_policy": "reject dataset; preserve downloaded raw JSONL"
+    },
+    "synthetic": false,
+    "is_synthetic": false,
+    "market_data_semantics": "Trades enriched with the latest quote at or before each trade; quote sizes are top-of-book snapshots, not full depth."
   }
 }

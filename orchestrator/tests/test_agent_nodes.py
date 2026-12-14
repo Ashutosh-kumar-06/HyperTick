@@ -1,4 +1,5 @@
 import unittest
+import json
 from unittest.mock import patch
 
 from swarm_orchestrator.config import Settings
@@ -15,8 +16,27 @@ class AgentNodeTests(unittest.TestCase):
     def test_researcher_returns_explicit_failure_without_unrelated_fallback(self, _create_llm):
         result = researcher_node({"user_prompt": "trade only when volatility is low"}, self.settings)
         self.assertEqual(result["failure_stage"], "researcher")
-        self.assertIn("LLM offline", result["workflow_error"])
+        self.assertIn("RuntimeError", result["workflow_error"])
         self.assertNotIn("hypothesis", result)
+
+    @patch("swarm_orchestrator.nodes.researcher.create_llm")
+    def test_researcher_retries_once_when_json_schema_is_invalid(self, create_llm):
+        create_llm.return_value.invoke.side_effect = [
+            type("Response", (), {"content": json.dumps({
+                "name": "crossover", "description": "Compare short and long averages",
+                "parameters": {"lookback": [5, 20]}, "symbols": ["SPY"],
+                "assumptions": [], "missing_information": [], "fully_specified": True,
+            })})(),
+            type("Response", (), {"content": json.dumps({
+                "name": "crossover", "description": "Compare short and long averages",
+                "parameters": {"short_window": 5, "long_window": 20}, "symbols": ["SPY"],
+                "assumptions": [], "missing_information": [], "fully_specified": True,
+            })})(),
+        ]
+        result = researcher_node({"user_prompt": "Use a moving-average crossover"}, self.settings)
+        self.assertEqual(result["hypothesis"].parameters, {"short_window": 5, "long_window": 20})
+        self.assertEqual(create_llm.return_value.invoke.call_count, 2)
+        self.assertIn("scalar parameter values", create_llm.return_value.invoke.call_args.args[0][1].content)
 
     @patch("swarm_orchestrator.nodes.coder.AgentMemoryCache")
     @patch("swarm_orchestrator.nodes.coder.create_llm", side_effect=RuntimeError("LLM offline"))

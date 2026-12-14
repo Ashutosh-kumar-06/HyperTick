@@ -25,7 +25,7 @@ class Settings(BaseSettings):
     min_completed_trades: int = 0
     risk_free_rate_per_period: float = 0.0
     return_periods_per_year: float = 0.0
-    max_iterations: int = 5
+    max_iterations: int = 3
 
     backtest_timeout_sec: float = 30.0
     auth_required: bool = False

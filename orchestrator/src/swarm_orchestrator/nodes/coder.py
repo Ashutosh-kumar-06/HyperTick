@@ -133,5 +133,5 @@ def coder_node(state: SwarmState, settings: Settings) -> dict:
     return {
         "strategy_source": source,
         "iteration": iteration + 1,
-        "iteration_log": [f"[coder] Iteration {iteration + 1} C++ strategy synthesized ({len(source)} bytes)"],
+        "iteration_log": [f"[coder] Preparing strategy attempt {iteration + 1}"],
     }
